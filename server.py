@@ -424,11 +424,17 @@ class YahooFeed:
                 async with session.get(url) as resp:
                     if resp.status != 200:
                         log.warning("Yahoo HTTP %s for %s %s", resp.status, yahoo_symbol, y_iv)
-                        return (entry[1], entry[2]) if entry else ([], {})
+                        if entry:
+                            self._cache[cache_key] = (time.monotonic() + 10.0, entry[1], entry[2])
+                            return entry[1], entry[2]
+                        return [], {}
                     payload = await resp.json()
             except Exception as exc:
                 log.warning("Yahoo fetch failed for %s %s: %s", yahoo_symbol, y_iv, exc)
-                return (entry[1], entry[2]) if entry else ([], {})
+                if entry:
+                    self._cache[cache_key] = (time.monotonic() + 10.0, entry[1], entry[2])
+                    return entry[1], entry[2]
+                return [], {}
 
             result = (payload.get("chart") or {}).get("result") or []
             if not result:
@@ -606,7 +612,7 @@ async def get_merged_klines(
 
     live_bars: list[list[float]] = []
     if need_live:
-        raw_live, _ = await yahoo_feed.fetch_base(y_sym, interval)
+        raw_live, _ = await yahoo_feed.fetch_base(y_sym, interval, allow_stale=True)
         if raw_live:
             agg_live = aggregate_bars(raw_live, interval)
             # Only take Yahoo bars strictly after local archive ends to avoid duplicate overlap
@@ -1044,7 +1050,7 @@ async def get_raw_merged_bars(
     live_bars: list[list[float]] = []
     meta: dict[str, Any] = {}
     if need_live:
-        raw_live, meta = await yahoo_feed.fetch_base(y_sym, interval)
+        raw_live, meta = await yahoo_feed.fetch_base(y_sym, interval, allow_stale=True)
         if raw_live:
             agg_live = aggregate_bars(raw_live, interval)
             live_bars = [b for b in agg_live if int(b[0]) > arch_last]
@@ -1189,6 +1195,61 @@ async def yahoo_chart(symbol: str, request: Request):
             "error": None,
         }
     }
+
+
+@app.get("/v8/finance/spark")
+async def yahoo_spark(request: Request):
+    raw_syms = request.query_params.get("symbols", "")
+    sym_list = [s.strip() for s in raw_syms.split(",") if s.strip()]
+    raw_iv = request.query_params.get("interval", "5m")
+    iv = YAHOO_TO_INTERVAL.get(raw_iv, "5m")
+    granularity = INTERVAL_SECONDS.get(iv, 300)
+
+    local_syms = [s for s in sym_list if s.upper() in YAHOO_LOCAL_MAP]
+    remote_syms = [s for s in sym_list if s.upper() not in YAHOO_LOCAL_MAP]
+
+    result: dict[str, Any] = {}
+
+    for sym in local_syms:
+        cfg = SYMBOLS[YAHOO_LOCAL_MAP[sym.upper()]]
+        dec = cfg["decimals"]
+        t = await yahoo_feed.get_latest_ticker(cfg["yahooSymbol"])
+        bars, _ = await yahoo_feed.fetch_base(cfg["yahooSymbol"], iv, allow_stale=True)
+        recent = bars[-200:] if bars else []
+        prev_c = round(t["prevClose"], dec)
+        price = round(t["price"], dec)
+        chg = round(price - prev_c, dec)
+        pct = round((chg / prev_c * 100.0), 4) if prev_c > 0 else 0.0
+        result[sym] = {
+            "timestamp": [int(b[0]) for b in recent],
+            "close": [round(float(b[4]), dec) for b in recent],
+            "start": int(recent[0][0]) if recent else None,
+            "end": int(recent[-1][0]) if recent else None,
+            "symbol": sym,
+            "dataGranularity": granularity,
+            "previousClose": prev_c,
+            "chartPreviousClose": prev_c,
+            "fulldayPrice": price,
+            "fulldayChange": chg,
+            "fulldayChangePercent": pct,
+        }
+
+    if remote_syms:
+        qp = dict(request.query_params)
+        qp["symbols"] = ",".join(remote_syms)
+        from urllib.parse import urlencode
+        upstream = f"https://query1.finance.yahoo.com/v8/finance/spark?{urlencode(qp)}"
+        try:
+            session = await yahoo_feed._get_session()
+            async with session.get(upstream) as resp:
+                if resp.status == 200:
+                    remote_data = await resp.json()
+                    if isinstance(remote_data, dict):
+                        result.update(remote_data)
+        except Exception as exc:
+            log.warning("Yahoo spark proxy error: %s", exc)
+
+    return result
 
 
 @app.get("/v7/finance/quote")
