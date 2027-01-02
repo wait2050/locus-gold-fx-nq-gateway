@@ -196,8 +196,8 @@ class LocalArchiveStore:
                     "Loaded archive index for %s: %d 1m bars (%s ~ %s)",
                     sym,
                     info.get("count", 0),
-                    datetime.datetime.fromtimestamp(info["first"], datetime.UTC).strftime("%Y-%m-%d"),
-                    datetime.datetime.fromtimestamp(info["last"], datetime.UTC).strftime("%Y-%m-%d"),
+                    datetime.datetime.fromtimestamp(info["first"], datetime.timezone.utc).strftime("%Y-%m-%d"),
+                    datetime.datetime.fromtimestamp(info["last"], datetime.timezone.utc).strftime("%Y-%m-%d"),
                 )
 
     def get_archive_bounds(self, archive_symbol: str) -> tuple[int, int]:
@@ -317,13 +317,13 @@ class LocalArchiveStore:
 
 def bucket_time(ts_sec: int, interval: str) -> int:
     if interval == "1M":
-        dt = datetime.datetime.fromtimestamp(ts_sec, datetime.UTC)
-        return int(datetime.datetime(dt.year, dt.month, 1, tzinfo=datetime.UTC).timestamp())
+        dt = datetime.datetime.fromtimestamp(ts_sec, datetime.timezone.utc)
+        return int(datetime.datetime(dt.year, dt.month, 1, tzinfo=datetime.timezone.utc).timestamp())
     if interval == "1w":
         # ISO week Monday 00:00 UTC (Binance weekly candle open)
-        dt = datetime.datetime.fromtimestamp(ts_sec, datetime.UTC)
+        dt = datetime.datetime.fromtimestamp(ts_sec, datetime.timezone.utc)
         monday = dt - datetime.timedelta(days=dt.weekday())
-        return int(datetime.datetime(monday.year, monday.month, monday.day, tzinfo=datetime.UTC).timestamp())
+        return int(datetime.datetime(monday.year, monday.month, monday.day, tzinfo=datetime.timezone.utc).timestamp())
     step = INTERVAL_SECONDS[interval]
     return (ts_sec // step) * step
 
@@ -650,10 +650,10 @@ def format_binance_kline(bar: list[float], interval: str, decimals: int) -> list
     open_ms = int(bar[0]) * 1000
     step_sec = INTERVAL_SECONDS[interval]
     if interval == "1M":
-        dt = datetime.datetime.fromtimestamp(int(bar[0]), datetime.UTC)
+        dt = datetime.datetime.fromtimestamp(int(bar[0]), datetime.timezone.utc)
         ny = dt.year + (1 if dt.month == 12 else 0)
         nm = 1 if dt.month == 12 else dt.month + 1
-        close_ms = int(datetime.datetime(ny, nm, 1, tzinfo=datetime.UTC).timestamp()) * 1000 - 1
+        close_ms = int(datetime.datetime(ny, nm, 1, tzinfo=datetime.timezone.utc).timestamp()) * 1000 - 1
     else:
         close_ms = open_ms + step_sec * 1000 - 1
     fmt = f"{{:.{decimals}f}}"
